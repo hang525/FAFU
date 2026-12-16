@@ -1,6 +1,6 @@
 {
   "name": "fafu-crm-app",
-  "version": "2.25.0",
+  "version": "2.26.1",
   "private": true,
   "description": "FAFU · 客户跟进助手（Capacitor 手机 APP 工程）",
   "scripts": {

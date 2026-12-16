@@ -1,5 +1,5 @@
 /* FAFU · 客户跟进助手 — Service Worker（离线缓存 App 外壳，不拦截跨域请求） */
-const CACHE_NAME = 'fafu-crm-v2.25.0';
+const CACHE_NAME = 'fafu-crm-v2.26.1';
 const APP_SHELL = [
   './index.html',
   './config.js',

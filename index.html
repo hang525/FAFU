@@ -861,7 +861,8 @@ const AUTH_KEY = 'fafu_auth_v1';
 const MEMBER_KEY = 'fafu_membership_v1';
 const PENDING_REF_KEY = 'fafu_pending_ref';
 const USER_DATA_PREFIX = 'fafu_crm_user_';
-const APP_VERSION = '2.25.0';
+const LOCAL_TRIAL_KEY = 'fafu_local_trial_v1';
+const APP_VERSION = '2.26.1';
 const DAY = 86400000;
 // 应用运营者统一配置（来自 config.js，所有终端用户共用同一套应用的云端，不需要用户自己填写）
 const APP_CONFIG = Object.assign({ supabaseUrl: '', supabaseAnonKey: '', publicAppUrl: '' }, (typeof window !== 'undefined' && (window.FAFU_APP_CONFIG || window.KEJI_APP_CONFIG)) || {});
@@ -1725,7 +1726,31 @@ let otpTimer = null;
 function supabaseBaseUrl() { return String(APP_CONFIG.supabaseUrl || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, ''); }
 function supabaseAnonKey() { return String(APP_CONFIG.supabaseAnonKey || '').trim(); }
 function supabaseAuthReady() { return !!(supabaseBaseUrl() && supabaseAnonKey()); }
+/* 未配置云端时的本机 30 天免费体验（从首次使用起算；配置云端后改为按账号注册时间计算） */
+function readLocalTrial() {
+  const t = readLS(LOCAL_TRIAL_KEY, null);
+  if (t && typeof t === 'object' && t.expiresAt && Number.isFinite(new Date(t.expiresAt).getTime())) return t;
+  return null;
+}
+function ensureLocalTrial() {
+  if (supabaseAuthReady()) return null;
+  let t = readLocalTrial();
+  if (!t) {
+    const now = Date.now();
+    t = { startAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * DAY).toISOString() };
+    writeLS(LOCAL_TRIAL_KEY, t);
+  }
+  return t;
+}
+function localTrialInfo() {
+  if (supabaseAuthReady()) return null;
+  const t = ensureLocalTrial();
+  if (!t) return null;
+  return Object.assign({ active: (new Date(t.expiresAt).getTime() || 0) > Date.now() }, t);
+}
 function isPro() {
+  const lt = localTrialInfo();
+  if (lt && lt.active) return true;
   if (!auth || !auth.user || !membershipCache) return false;
   if (membershipCache.userId && membershipCache.userId !== auth.user.id) return false;
   if (membershipCache.status !== 'active') return false;
@@ -1738,6 +1763,9 @@ function isPaidMember() {
 }
 function planLabel(planId) { return (PLANS[planId] && PLANS[planId].name) || (planId === 'free' ? '免费版' : (planId || '免费版')); }
 function membershipSummary() {
+  const lt = localTrialInfo();
+  if (lt && lt.active) return `专业版体验 · 本机有效至 ${fmtDateTime(lt.expiresAt, false)}`;
+  if (lt && !lt.active && !(auth && auth.user)) return '免费版（本机免费体验已到期）';
   if (isPro()) {
     const m = membershipCache || {};
     if (m.provider === 'trial') {
@@ -2233,11 +2261,16 @@ function renderMembershipSheet(keepScroll = false) {
   const prevBody = keepScroll && ui.sheet && ui.sheet.type === 'membership' ? $('#sheetRoot .sheet-body') : null; const prevScroll = prevBody ? prevBody.scrollTop : 0;
   const configured = supabaseAuthReady(); const pro = isPro(); const logged = !!(auth && auth.user);
   const trial = !!(pro && membershipCache && membershipCache.provider === 'trial');
+  const localTrial = localTrialInfo(); const localTrialOn = !!(localTrial && localTrial.active);
   const email = logged ? (auth.user.email || '微信/手机登录用户') : '';
-  const expiry = pro && membershipCache
-    ? (trial ? (membershipCache.expiresAt ? `体验至 ${fmtDateTime(membershipCache.expiresAt, false)}` : '体验中') : (membershipCache.plan === 'lifetime' || !membershipCache.expiresAt ? '终身有效' : `有效期至 ${fmtDateTime(membershipCache.expiresAt, false)}`))
-    : (logged ? '未开通专业版' : '登录后查看会员状态');
-  const trialNotice = trial ? `<div class="pro-lock" style="background:#eef8f1;border-color:#cfe8d8;color:#1e6b3d;margin:12px 0 0">${icon('checkCircle', 15)}<span>新用户已自动开通 30 天专业版免费体验（自注册时间起算），体验期内可使用全部高级功能；到期后需开通会员继续使用专业版。</span></div>` : '';
+  const expiry = localTrialOn
+    ? `本机体验至 ${fmtDateTime(localTrial.expiresAt, false)}`
+    : (pro && membershipCache
+      ? (trial ? (membershipCache.expiresAt ? `体验至 ${fmtDateTime(membershipCache.expiresAt, false)}` : '体验中') : (membershipCache.plan === 'lifetime' || !membershipCache.expiresAt ? '终身有效' : `有效期至 ${fmtDateTime(membershipCache.expiresAt, false)}`))
+      : (logged ? '未开通专业版' : '登录后查看会员状态'));
+  const trialNotice = localTrialOn
+    ? `<div class="pro-lock" style="background:#eef8f1;border-color:#cfe8d8;color:#1e6b3d;margin:12px 0 0">${icon('checkCircle', 15)}<span>本机 30 天专业版免费体验已开启（自首次使用起算，至 ${esc(fmtDateTime(localTrial.expiresAt, false))}），全部专业版功能已开放；到期后需开通会员。正式配置云端账号后，免费期将按账号注册时间计算并支持在线支付。</span></div>`
+    : (trial ? `<div class="pro-lock" style="background:#eef8f1;border-color:#cfe8d8;color:#1e6b3d;margin:12px 0 0">${icon('checkCircle', 15)}<span>新用户已自动开通 30 天专业版免费体验（自注册时间起算），体验期内可使用全部高级功能；到期后需开通会员继续使用专业版。</span></div>` : '');
   const referralCard = logged ? referralCardHTML() : '';
   const hero = `<div class="member-hero ${pro ? 'pro' : ''}">
     <div class="member-hero-top">
@@ -2259,7 +2292,7 @@ function renderMembershipSheet(keepScroll = false) {
   let main = '';
   let footer = `<div class="sheet-foot"><button type="button" class="btn btn-soft" data-action="close-sheet">关闭</button></div>`;
   if (!configured) {
-    main = `${hero}<div class="info-card" style="margin-top:12px"><div class="info-title">${icon('cloud', 14)}云端服务暂未就绪</div><p class="set-desc" style="margin-bottom:0">应用云端服务正在配置中，暂时无法登录、注册和同步账号数据。你仍然可以使用本机的客户记录、待办、提醒等功能；如有疑问请联系客服。</p></div>${benefitsCard}`;
+    main = `${hero}${trialNotice}<div class="info-card" style="margin-top:12px"><div class="info-title">${icon('cloud', 14)}${localTrialOn ? '本机离线体验中' : '云端服务暂未就绪'}</div><p class="set-desc" style="margin-bottom:0">${localTrialOn ? '当前无需登录即可体验全部专业版功能，体验期结束后将自动回到免费版。在线注册/登录、账号云同步和会员支付需要运营者配置云端服务后启用。' : '本机 30 天免费体验已结束，专业版功能已锁定。应用云端服务配置完成后，可登录账号按注册时间重新获得体验或开通会员；如有疑问请联系客服。'}</p></div>${benefitsCard}`;
     footer = `<div class="sheet-foot"><button type="button" class="btn btn-soft" data-action="close-sheet">关闭</button></div>`;
   } else if (!logged) {
     const tabs = `<div class="login-tabs">${[['email', '邮箱登录'], ['phone', '手机验证码'], ['wechat', '微信登录']].map(([k, l]) => `<button type="button" class="login-tab ${authTab === k ? 'active' : ''}" data-action="auth-tab" data-tab="${k}">${l}</button>`).join('')}</div>`;
@@ -7740,6 +7773,44 @@ setTimeout(async () => {
   if (failed === 0) { box.style.display = 'none'; setTimeout(() => { forceCloseSheet(true); state = defaultState(); saveState({ skipCloud: true }); openCustomerForm(); const t = document.getElementById('cfAccountTrigger'); if (t) t.click(); }, 150); }
 }, 400);
 __ACCOUNTPLACEHOLDERTEST_END__ */
+</script>
+<script>
+/* __LOCALTRIALTEST_START__
+setTimeout(async () => {
+  const out = []; const ok = (n, c, e = '') => out.push((c ? 'PASS ' : 'FAIL ') + n + (c ? '' : ' [' + e + ']'));
+  try {
+    forceCloseSheet(true); clearAuthSession(); resetReferralInfo();
+    APP_CONFIG.supabaseUrl = ''; APP_CONFIG.supabaseAnonKey = ''; APP_CONFIG.publicAppUrl = '';
+    try { localStorage.removeItem(LOCAL_TRIAL_KEY); } catch (e) {}
+    state = defaultState(); saveState({ skipCloud: true });
+    ok('本机体验-未配置云端时首次使用自动开启30天专业版', isPro() === true && localTrialInfo().active === true && membershipSummary().includes('本机有效至') && !!localStorage.getItem(LOCAL_TRIAL_KEY));
+    ui.view = 'todos'; render();
+    ok('本机体验-待办分栏等专业版功能不再锁定', !document.getElementById('app').textContent.includes('待办分栏为专业版功能') && !!document.getElementById('todoBoard'));
+    ui.view = 'home'; render();
+    ok('本机体验-首页不再显示专业版锁定提示', !document.getElementById('app').textContent.includes('跟进提醒与跟进计划为专业版功能') && document.getElementById('app').textContent.includes('今日跟进简报') && !document.getElementById('app').textContent.includes('待办分栏、五阶段进度登记与待办提醒为专业版功能'));
+    openMembershipSheet();
+    const mt = document.querySelector('#sheetRoot').textContent;
+    ok('本机体验-会员中心显示本机离线体验说明', mt.includes('本机 30 天专业版免费体验已开启') && mt.includes('本机离线体验中') && document.querySelector('#sheetRoot .member-hero').classList.contains('pro'));
+    forceCloseSheet(true);
+    // 模拟 30 天到期
+    const t = localTrialInfo(); t.expiresAt = new Date(Date.now() - 60000).toISOString(); writeLS(LOCAL_TRIAL_KEY, { startAt: t.startAt, expiresAt: t.expiresAt });
+    ok('本机体验-到期后自动回到免费版', isPro() === false && membershipSummary().includes('本机免费体验已到期'));
+    ui.view = 'todos'; render();
+    ok('本机体验-到期后待办分栏重新锁定', document.getElementById('app').textContent.includes('待办分栏为专业版功能'));
+    openMembershipSheet();
+    ok('本机体验-到期后会员中心提示体验已结束', document.querySelector('#sheetRoot').textContent.includes('本机 30 天免费体验已结束'));
+    forceCloseSheet(true);
+    // 配置云端后不再使用本机体验，改由账号注册时间/会员状态控制
+    APP_CONFIG.supabaseUrl = 'https://mock.supabase.co'; APP_CONFIG.supabaseAnonKey = 'anon-key';
+    ok('云端模式-配置云端后本机体验不生效，需登录账号', localTrialInfo() === null && isPro() === false);
+    APP_CONFIG.supabaseUrl = ''; APP_CONFIG.supabaseAnonKey = '';
+  } catch (err) { out.push('EXCEPTION ' + ((err && err.stack) || err)); }
+  try { forceCloseSheet(true); try { localStorage.removeItem(LOCAL_TRIAL_KEY); } catch (e) {} state = defaultState(); saveState({ skipCloud: true }); ui.view = 'home'; replaceHistoryState({ fafuView: 'home' }); render(); } catch (e) {}
+  const passed = out.filter((x) => x.startsWith('PASS')).length; const failed = out.filter((x) => !x.startsWith('PASS')).length;
+  const box = document.createElement('pre'); box.style.cssText = 'position:fixed;z-index:99999;left:8px;right:8px;top:8px;max-height:92vh;overflow:auto;margin:0;padding:10px 12px;border-radius:14px;background:#102a1e;color:#b9f6d0;font:11.5px/1.5 ui-monospace,monospace;white-space:pre-wrap;box-shadow:0 10px 40px rgba(0,0,0,.3)';
+  box.textContent = '本机 30 天免费体验自测：通过 ' + passed + ' / 失败 ' + failed + '\n' + out.join('\n'); document.body.appendChild(box);
+}, 400);
+__LOCALTRIALTEST_END__ */
 </script>
 </body>
 </html>
